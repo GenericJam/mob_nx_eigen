@@ -1,10 +1,10 @@
 name: tests
 
-# CI for the plugin's host-side Elixir surface — the same gate mob core runs,
-# so a PR gets a green check instead of relying only on each contributor's
-# local pre-push hook. Native code is compiled by the host app at deploy time,
-# not here; this job covers the plugin's Elixir surface and the Eigen
-# header/configure invariants in test/.
+# CI for the plugin's host-side Elixir surface: compile with warnings as
+# errors, format, credo --strict and mix test on every PR and master push.
+# Native code is compiled by the host app at deploy time, not here; this job
+# covers the plugin's Elixir surface, the Eigen header/configure invariants in
+# test/, and MobNxEigen.SelfTest against a host-built NIF.
 
 on:
   push:
@@ -23,10 +23,9 @@ jobs:
     env:
       MIX_ENV: test
       # nx_eigen 0.1.1 ships no precompiled x86_64-linux NIF, so it builds from
-      # source, and the runner has no FFTW3. The device build bundles its own
-      # Eigen FFT bridge, so the host NIF can use upstream's stub FFT instead.
-      # Same setting as release.yml.
-      NX_EIGEN_FFT_LIB: none
+      # source with its default FFTW3 backend (installed below). The stub FFT
+      # release.yml uses (`NX_EIGEN_FFT_LIB: none`) would fail the self-test,
+      # which runs Nx.fft.
     strategy:
       fail-fast: false
       matrix:
@@ -41,14 +40,18 @@ jobs:
           elixir-version: ${{ matrix.elixir }}
           otp-version: ${{ matrix.otp }}
 
+      - name: Install FFTW3 (nx_eigen's default FFT backend)
+        run: sudo apt-get update && sudo apt-get install -y libfftw3-dev
+
       - name: Cache deps + _build
         uses: actions/cache@v4
         with:
           path: |
             deps
             _build
-          key: mix-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('**/mix.lock') }}
-          restore-keys: mix-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-
+          # `fftw` keeps a _build holding a stub-FFT nx_eigen NIF from restoring.
+          key: mix-fftw-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: mix-fftw-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-
 
       - run: mix deps.get
 
