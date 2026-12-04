@@ -1,0 +1,78 @@
+name: tests
+
+# CI for the plugin's host-side Elixir surface: compile with warnings as
+# errors, format, credo --strict and mix test on every PR and master push.
+# Native code is compiled by the host app at deploy time, not here; this job
+# covers the plugin's Elixir surface, the Eigen header/configure invariants in
+# test/, and MobNxEigen.SelfTest against a host-built NIF.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }}
+    runs-on: ubuntu-latest
+    env:
+      MIX_ENV: test
+      # nx_eigen 0.1.1 ships no precompiled x86_64-linux NIF, so it builds from
+      # source with its default FFTW3 backend (installed below). The stub FFT
+      # release.yml uses (`NX_EIGEN_FFT_LIB: none`) would fail the self-test,
+      # which runs Nx.fft.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - elixir: '1.19'
+            otp: '28'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+
+      - name: Install FFTW3 (nx_eigen's default FFT backend)
+        run: sudo apt-get update && sudo apt-get install -y libfftw3-dev
+
+      - name: Cache deps + _build
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          # `fftw` keeps a _build holding a stub-FFT nx_eigen NIF from restoring.
+          key: mix-fftw-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: mix-fftw-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-
+
+      - run: mix deps.get
+
+      # nx_eigen 0.1.1 falls back to deps/nx_eigen/deps/fine/c_include for
+      # fine.hpp, but Mix hoists Fine to deps/fine. Point the fallback at it,
+      # as release.yml does.
+      - name: Symlink Fine into nx_eigen's fallback include path
+        run: |
+          if [ -d deps/fine/c_include ] && [ ! -e deps/nx_eigen/deps/fine ]; then
+            mkdir -p deps/nx_eigen/deps
+            ln -s ../../fine deps/nx_eigen/deps/fine
+          fi
+
+      - run: mix deps.compile
+      - run: mix compile --warnings-as-errors
+
+      - name: Format check
+        run: mix format --check-formatted
+
+      - name: Credo (strict)
+        run: mix credo --strict
+
+      - name: Tests
+        run: mix test --exclude macos_only --exclude requires_zig
